@@ -43,49 +43,85 @@ async function ankiInvoke(
   return body.result;
 }
 
+function ankiWord(card: VocabCard): string {
+  return card.headword || card.word;
+}
+
+function sameWord(stored: string | undefined, wanted: string): boolean {
+  return stored?.toLocaleLowerCase() === wanted.toLocaleLowerCase();
+}
+
+function duplicateError(error: unknown): boolean {
+  return (
+    error instanceof Error && error.message.toLowerCase().includes("duplicate")
+  );
+}
+
+async function findNote(
+  input: AnkiInput,
+  word: string,
+): Promise<AnkiNoteInfo | undefined> {
+  const found = (await ankiInvoke(input.fetch, input.ankiUrl, "findNotes", {
+    query: `Word:"${word.replaceAll('"', "")}"`,
+  })) as number[];
+  if (found.length === 0) return undefined;
+  const notes = (await ankiInvoke(input.fetch, input.ankiUrl, "notesInfo", {
+    notes: found,
+  })) as AnkiNoteInfo[];
+  return notes.find((note) => sameWord(note.fields.Word?.value, word));
+}
+
+async function updateNote(
+  input: AnkiInput,
+  noteId: number,
+  card: VocabCard,
+): Promise<void> {
+  await ankiInvoke(input.fetch, input.ankiUrl, "updateNoteFields", {
+    note: { id: noteId, fields: ankiFields(card) },
+  });
+}
+
 export async function upsertAnki(
   input: AnkiInput,
 ): Promise<{ created: number; updated: number }> {
   let created = 0;
   let updated = 0;
   for (const card of input.cards) {
-    const query = `tag:${ANKI_TAG} Word:"${card.word.replaceAll('"', "")}"`;
-    const found = (await ankiInvoke(input.fetch, input.ankiUrl, "findNotes", {
-      query,
-    })) as number[];
-    const notes = found.length
-      ? ((await ankiInvoke(input.fetch, input.ankiUrl, "notesInfo", {
-          notes: found,
-        })) as AnkiNoteInfo[])
-      : [];
-    const existing = notes.find(
-      (note) => note.fields.Word?.value === card.word,
-    );
-    const fields = ankiFields(card);
+    const wanted = ankiWord(card);
+    const existing = await findNote(input, wanted);
     if (existing) {
-      await ankiInvoke(input.fetch, input.ankiUrl, "updateNoteFields", {
-        note: { id: existing.noteId, fields },
-      });
+      await updateNote(input, existing.noteId, card);
       updated += 1;
       continue;
     }
-    const noteId = (await ankiInvoke(input.fetch, input.ankiUrl, "addNote", {
-      note: {
-        deckName: input.deck,
-        modelName: input.model,
-        fields,
-        tags: [ANKI_TAG],
-        options: { allowDuplicate: false, duplicateScope: "deck" },
-      },
-    })) as number;
-    const [added] = (await ankiInvoke(input.fetch, input.ankiUrl, "notesInfo", {
-      notes: [noteId],
-    })) as AnkiNoteInfo[];
-    await ankiInvoke(input.fetch, input.ankiUrl, "changeDeck", {
-      cards: added?.cards ?? [],
-      deck: input.deck,
-    });
-    created += 1;
+    try {
+      const noteId = (await ankiInvoke(input.fetch, input.ankiUrl, "addNote", {
+        note: {
+          deckName: input.deck,
+          modelName: input.model,
+          fields: ankiFields(card),
+          tags: [ANKI_TAG],
+          options: { allowDuplicate: false, duplicateScope: "deck" },
+        },
+      })) as number;
+      const [added] = (await ankiInvoke(
+        input.fetch,
+        input.ankiUrl,
+        "notesInfo",
+        { notes: [noteId] },
+      )) as AnkiNoteInfo[];
+      await ankiInvoke(input.fetch, input.ankiUrl, "changeDeck", {
+        cards: added?.cards ?? [],
+        deck: input.deck,
+      });
+      created += 1;
+    } catch (error) {
+      if (!duplicateError(error)) throw error;
+      const again = await findNote(input, wanted);
+      if (!again) throw error;
+      await updateNote(input, again.noteId, card);
+      updated += 1;
+    }
   }
   return { created, updated };
 }

@@ -29,6 +29,15 @@ describe("paragraphAtOffset", () => {
   it("returns null when the offset is outside every paragraph", () => {
     expect(paragraphAtOffset(CHAPTER_HTML, 0)).toBeNull();
   });
+
+  it("places the offset after XML entities are decoded", () => {
+    const html =
+      "<html><body><p>Say &quot;hi&quot; extra.</p><p>Se los sustraía ahora</p></body></html>";
+    const decodedFirst = 'Say "hi" extra.';
+    expect(paragraphAtOffset(html, decodedFirst.length)).toBe(
+      "Se los sustraía ahora",
+    );
+  });
 });
 
 describe("cardsFromBook", () => {

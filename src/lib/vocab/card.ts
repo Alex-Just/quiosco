@@ -12,6 +12,7 @@ export const MAX_SOURCE_OFFSET = Number.MAX_SAFE_INTEGER;
 const FIELD_SEPARATOR = "\u001f";
 const TAG = /<[^>]+>/g;
 const BREAK = /<br\s*\/?>/gi;
+const MAX_CODE_POINT = 0x10ffff;
 const NUMBERED_SENSE = /^(\d+)\s*(.*)$/;
 const PRONUNCIATION = /\[(.+?)\]/;
 
@@ -43,7 +44,7 @@ export type LookupResult =
   | { ok: false; word: string; reason: string };
 
 export function bodyText(html: string): string {
-  return html.replace(TAG, "");
+  return decodeEntities(html.replace(TAG, ""));
 }
 
 export function cardId(card: {
@@ -95,7 +96,7 @@ export function ankiFields(card: VocabCard): AnkiFields {
   const sense = firstSense(definition);
   const place = `${card.book} — ${card.chapter}, p. ${card.page}.`;
   return {
-    Word: card.word,
+    Word: card.headword || card.word,
     "Part of Speech": firstLine(definition),
     Transcription: definition.match(PRONUNCIATION)?.[1] ?? "",
     Translation: russian.trim(),
@@ -137,6 +138,29 @@ export function assembleCard(
   }
   card.id = cardId(card);
   return { ok: true, card };
+}
+
+function decodeEntities(value: string): string {
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) =>
+      fromCode(Number.parseInt(hex, 16)),
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) =>
+      fromCode(Number.parseInt(dec, 10)),
+    )
+    .replaceAll("&quot;", '"')
+    .replaceAll("&apos;", "'")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&nbsp;", "\u00a0")
+    .replaceAll("&amp;", "&");
+}
+
+function fromCode(value: number): string {
+  if (!Number.isInteger(value) || value < 0 || value > MAX_CODE_POINT) {
+    return "";
+  }
+  return String.fromCodePoint(value);
 }
 
 function clean(value: unknown, max: number): string | null {
