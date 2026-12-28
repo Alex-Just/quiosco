@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, AuthError, createApi, QuotaError } from "./api";
 
+const MAX_RUNG_FAILURE_REASON_CHARS = 200;
+const OVERLONG_RUNG_FAILURE_REASON_CHARS = 250;
+
 describe("createApi", () => {
   it("fetchRung sends the bearer token and maps the response", async () => {
     const fetchFn = vi.fn(
@@ -85,6 +88,98 @@ describe("createApi", () => {
     await expect(
       make(502).fetchRung("direct", "https://e.com"),
     ).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("includes the worker rung reason in a fetchRung failure", async () => {
+    const api = createApi({
+      token: "t",
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            error: "rung failed",
+            mode: "direct",
+            reason: "upstream status 403",
+          }),
+          { status: 502 },
+        )) as unknown as typeof fetch,
+    });
+
+    await expect(
+      api.fetchRung("direct", "https://e.com"),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 502,
+      message: "request failed: 502: upstream status 403",
+    });
+  });
+
+  it("keeps the status-only fetchRung error when the worker omits a reason", async () => {
+    const api = createApi({
+      token: "t",
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ error: "rung failed", mode: "direct" }), {
+          status: 502,
+        })) as unknown as typeof fetch,
+    });
+
+    await expect(
+      api.fetchRung("direct", "https://e.com"),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 502,
+      message: "request failed: 502",
+    });
+  });
+
+  it("still maps fetchRung 401 to AuthError when the body has a reason", async () => {
+    const api = createApi({
+      token: "t",
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ reason: "upstream status 403" }), {
+          status: 401,
+        })) as unknown as typeof fetch,
+    });
+
+    await expect(
+      api.fetchRung("direct", "https://e.com"),
+    ).rejects.toBeInstanceOf(AuthError);
+  });
+
+  it("caps a long worker rung reason in the fetchRung error", async () => {
+    const api = createApi({
+      token: "t",
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            reason: "x".repeat(OVERLONG_RUNG_FAILURE_REASON_CHARS),
+          }),
+          {
+            status: 502,
+          },
+        )) as unknown as typeof fetch,
+    });
+
+    await expect(
+      api.fetchRung("direct", "https://e.com"),
+    ).rejects.toMatchObject({
+      message: `request failed: 502: ${"x".repeat(MAX_RUNG_FAILURE_REASON_CHARS)}`,
+    });
+  });
+
+  it("keeps the status-only fetchRung error when the 502 body is not JSON", async () => {
+    const api = createApi({
+      token: "t",
+      fetchFn: (async () =>
+        new Response("blocked", { status: 502 })) as unknown as typeof fetch,
+    });
+
+    await expect(
+      api.fetchRung("direct", "https://e.com"),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 502,
+      message: "request failed: 502",
+    });
   });
 
   it("health resolves true on 200", async () => {

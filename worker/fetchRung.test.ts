@@ -156,6 +156,7 @@ describe("handleFetchRung", () => {
     await expect(response.json()).resolves.toMatchObject({
       error: "rung failed",
       mode: "direct",
+      reason: "upstream status 403",
     });
   });
 

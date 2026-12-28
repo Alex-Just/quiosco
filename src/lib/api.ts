@@ -50,6 +50,21 @@ const KOSYNC_LOOKUP_TIMEOUT_MS = 15_000;
 const KOSYNC_PUSH_TIMEOUT_MS = 15_000;
 
 const THREAD_FETCH_FAILED = "Could not fetch the thread right now. Try again.";
+/** Worker rung reasons are short status phrases; cap them before they reach logs. */
+const MAX_RUNG_FAILURE_REASON_CHARS = 200;
+
+async function fetchRungFailureMessage(response: Response): Promise<string> {
+  const fallback = `request failed: ${response.status}`;
+  try {
+    const data = (await response.json()) as { reason?: unknown };
+    if (typeof data.reason !== "string") return fallback;
+    const reason = data.reason.trim().replace(/\s+/g, " ");
+    if (reason.length === 0) return fallback;
+    return `${fallback}: ${reason.slice(0, MAX_RUNG_FAILURE_REASON_CHARS)}`;
+  } catch {
+    return fallback;
+  }
+}
 
 function threadErrorMessage(status: number): string {
   if (status === 400) return "That doesn't look like a link to a post.";
@@ -85,15 +100,21 @@ export function createApi(options: {
 
   return {
     async fetchRung(rung, url) {
-      const response = await ensureOk(
-        await fetchFn(
-          `/api/fetch?mode=${rung}&url=${encodeURIComponent(url)}`,
-          {
-            headers: authHeaders,
-            signal: AbortSignal.timeout(CLIENT_TIMEOUT_MS),
-          },
-        ),
+      const response = await fetchFn(
+        `/api/fetch?mode=${rung}&url=${encodeURIComponent(url)}`,
+        {
+          headers: authHeaders,
+          signal: AbortSignal.timeout(CLIENT_TIMEOUT_MS),
+        },
       );
+      if (response.status === 401) throw new AuthError();
+      if (response.status === 429) throw new QuotaError();
+      if (!response.ok) {
+        throw new ApiError(
+          await fetchRungFailureMessage(response),
+          response.status,
+        );
+      }
       return {
         bytes: new Uint8Array(await response.arrayBuffer()),
         contentType: response.headers.get("content-type"),
